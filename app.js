@@ -509,12 +509,27 @@ async function atualizarExamesCompartilhados(generation = examesSyncGeneration) 
     while (!concluido) {
       if (generation !== examesSyncGeneration || auth.currentUser?.uid !== user.uid) return;
       if (++requisicoes > 500) throw new Error("Limite de lotes excedido.");
-      const response = await fetch("/api/exames/lote" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), {
-        method: "GET", headers: {Authorization:"Bearer "+token},
-        credentials: "same-origin", cache: "no-store"
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.error || "Falha ao carregar lote.");
+      let response, payload;
+      for (let tentativa = 0; tentativa < 3; tentativa++) {
+        if (generation !== examesSyncGeneration || auth.currentUser?.uid !== user.uid) return;
+        try {
+          response = await fetch("/api/exames/lote" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), {
+            method: "GET", headers: {Authorization:"Bearer "+token},
+            credentials: "same-origin", cache: "no-store"
+          });
+          payload = await response.json().catch(() => ({}));
+        } catch (erroRede) {
+          if (tentativa === 2) throw erroRede;
+          response = null;
+        }
+        if (response?.ok) break;
+        const transitorio = !response || [429, 502, 504, 524].includes(response.status) ||
+          (response.status === 503 && ([429, 502, 503, 504, 524].includes(payload.statusAppsScript) ||
+            payload.codigo === "APPS_SCRIPT_REDE" || payload.codigoScript === "OCUPADO"));
+        if (!transitorio || tentativa === 2) throw new Error(payload?.error || "Falha ao carregar lote.");
+        updateSyncStatus("syncing", "Conexão instável. Tentando novamente...");
+        await new Promise(resolve => setTimeout(resolve, (tentativa + 1) * 3000 + Math.random() * 2000));
+      }
       if (!Array.isArray(payload.exames) || typeof payload.concluido !== "boolean") throw new Error("Resposta de lote inválida.");
       totalAbas = payload.totalAbas || totalAbas;
       abasProcessadas = payload.abasProcessadas ?? abasProcessadas;
